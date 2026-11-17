@@ -98,6 +98,7 @@ model OnboardingCandidate {
   status                String               @default("Pending") // Pending, Verified, Action Required
   documents             OnboardingDocument[]
   assetAssignments      AssetAssignment[]
+  payslips              Payslip[]
   createdAt             DateTime             @default(now())
   updatedAt             DateTime             @updatedAt
 }
@@ -173,4 +174,26 @@ model CompanyDocument {
   uploadedBy  String   @default("Admin")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+// ─── Payslips & Employee Salary Slips ──────────────────────────────────────
+
+model Payslip {
+  id          String              @id @default(uuid())
+  candidateId String
+  candidate   OnboardingCandidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  month       String              // e.g. "January", "February", etc.
+  year        Int                 // e.g. 2026
+  title       String              // e.g. "Payslip - October 2026"
+  fileName    String
+  fileSize    String?             @default("500 KB")
+  fileBase64  String              // PDF or DOC base64 string
+  fileUrl     String?             @default("")
+  netSalary   String?             @default("") // Optional display: e.g. "₹35,000"
+  remarks     String?             @default("")
+  uploadedBy  String              @default("Admin")
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@unique([candidateId, month, year])
 }

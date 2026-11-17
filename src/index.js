@@ -8,6 +8,7 @@ const adminRoutes = require('./routes/admin.routes');
 const onboardingRoutes = require('./routes/onboarding.routes');
 const assetRoutes = require('./routes/asset.routes');
 const policyRoutes = require('./routes/policy.routes');
+const payslipRoutes = require('./routes/payslip.routes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -68,6 +69,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/onboarding', onboardingRoutes);
 app.use('/api/assets', assetRoutes);
 app.use('/api/policies', policyRoutes);
+app.use('/api/payslips', payslipRoutes);
 
 // 404 Route Handler
 app.use((req, res) => {
