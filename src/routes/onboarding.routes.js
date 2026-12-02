@@ -176,61 +176,92 @@ const generateNextEmpId = async () => {
 // 1. Submit New Onboarding Candidate Profile & Documents
 router.post('/submit', async (req, res) => {
   try {
-    const { personalInfo, documents } = req.body;
+    const { candidateId, personalInfo, documents } = req.body;
 
-    if (!personalInfo || !personalInfo.fullName || !personalInfo.email || !personalInfo.phone || !personalInfo.panNumber || !personalInfo.aadharNumber) {
+    if (!personalInfo || !personalInfo.fullName || !personalInfo.email) {
+      return res.status(400).json({
+        success: false,
+        error: 'Missing required personal details (Full Name and Email).',
+      });
+    }
+
+    const cleanEmail = personalInfo.email.trim().toLowerCase();
+    const onboardingId = await generateNextEmpId();
+
+    // Check if candidate already exists by ID (when logged in) or email (case-insensitive)
+    let existingCandidate = null;
+    if (candidateId) {
+      existingCandidate = await prisma.onboardingCandidate.findUnique({
+        where: { id: candidateId },
+      });
+    }
+    if (!existingCandidate) {
+      existingCandidate = await prisma.onboardingCandidate.findFirst({
+        where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+      });
+    }
+
+    if (!existingCandidate && (!personalInfo.phone || !personalInfo.panNumber || !personalInfo.aadharNumber)) {
       return res.status(400).json({
         success: false,
         error: 'Missing required personal details (Full Name, Email, Phone, PAN, Aadhar).',
       });
     }
 
-    const onboardingId = await generateNextEmpId();
-
-    // Check if candidate with email already exists
-    const existingCandidate = await prisma.onboardingCandidate.findUnique({
-      where: { email: personalInfo.email },
-    });
-
     let candidate;
 
     if (existingCandidate) {
-      // Delete previous documents and update candidate details
-      await prisma.onboardingDocument.deleteMany({
+      const existingDocs = await prisma.onboardingDocument.findMany({
         where: { candidateId: existingCandidate.id },
+      });
+
+      const incomingHasAgreements = (documents || []).some((d) => d.category === 'Agreements');
+
+      // Delete previous non-agreement documents (and agreements only if re-submitted together)
+      await prisma.onboardingDocument.deleteMany({
+        where: incomingHasAgreements
+          ? { candidateId: existingCandidate.id }
+          : { candidateId: existingCandidate.id, category: { not: 'Agreements' } },
+      });
+
+      const existingBase64Map = {};
+      existingDocs.forEach((d) => {
+        existingBase64Map[`${d.category}_${d.type}`] = d.fileBase64;
       });
 
       candidate = await prisma.onboardingCandidate.update({
         where: { id: existingCandidate.id },
         data: {
           fullName: personalInfo.fullName,
-          phone: personalInfo.phone,
+          phone: personalInfo.phone || existingCandidate.phone || '',
           role: personalInfo.role || existingCandidate.role || 'Software Engineer',
           department: 'Engineering',
-          joiningDate: personalInfo.joiningDate || '',
-          dob: personalInfo.dob || '',
-          gender: personalInfo.gender || 'Male',
-          bloodGroup: personalInfo.bloodGroup || 'O+',
-          currentAddress: personalInfo.currentAddress || '',
-          permanentAddress: personalInfo.permanentAddress || '',
-          emergencyContactName: personalInfo.emergencyContactName || '',
-          emergencyContactPhone: personalInfo.emergencyContactPhone || '',
-          bankName: personalInfo.bankName || '',
-          accountNumber: personalInfo.accountNumber || '',
-          ifscCode: personalInfo.ifscCode || '',
-          panNumber: personalInfo.panNumber,
-          aadharNumber: personalInfo.aadharNumber,
+          joiningDate: personalInfo.joiningDate || existingCandidate.joiningDate || '',
+          dob: personalInfo.dob || existingCandidate.dob || '',
+          gender: personalInfo.gender || existingCandidate.gender || 'Male',
+          bloodGroup: personalInfo.bloodGroup || existingCandidate.bloodGroup || 'O+',
+          currentAddress: personalInfo.currentAddress || existingCandidate.currentAddress || '',
+          permanentAddress: personalInfo.permanentAddress || existingCandidate.permanentAddress || '',
+          emergencyContactName: personalInfo.emergencyContactName || existingCandidate.emergencyContactName || '',
+          emergencyContactPhone: personalInfo.emergencyContactPhone || existingCandidate.emergencyContactPhone || '',
+          bankName: personalInfo.bankName || existingCandidate.bankName || '',
+          accountNumber: personalInfo.accountNumber || existingCandidate.accountNumber || '',
+          ifscCode: personalInfo.ifscCode || existingCandidate.ifscCode || '',
+          panNumber: personalInfo.panNumber || existingCandidate.panNumber || '',
+          aadharNumber: personalInfo.aadharNumber || existingCandidate.aadharNumber || '',
           status: 'Pending',
           documents: {
-            create: (documents || []).map((doc) => ({
-              category: doc.category,
-              type: doc.type,
-              name: doc.name,
-              size: doc.size || '1.0 MB',
-              fileUrl: doc.fileUrl || '',
-              fileBase64: doc.fileBase64 || '',
-              status: 'Pending',
-            })),
+            create: (documents || [])
+              .filter((doc) => incomingHasAgreements || doc.category !== 'Agreements')
+              .map((doc) => ({
+                category: doc.category,
+                type: doc.type,
+                name: doc.name,
+                size: doc.size || '1.0 MB',
+                fileUrl: doc.fileUrl || '',
+                fileBase64: doc.fileBase64 || existingBase64Map[`${doc.category}_${doc.type}`] || '',
+                status: 'Pending',
+              })),
           },
         },
         include: {
@@ -243,7 +274,7 @@ router.post('/submit', async (req, res) => {
         data: {
           onboardingId,
           fullName: personalInfo.fullName,
-          email: personalInfo.email,
+          email: cleanEmail,
           phone: personalInfo.phone,
           role: personalInfo.role || 'Software Engineer',
           department: 'Engineering',
@@ -298,44 +329,156 @@ router.post('/submit', async (req, res) => {
   }
 });
 
-// 1.5 Upload Agreements (Policy, Authorization, Employment)
+// Helper: Recalculate parent candidate overall verification status
+const recalculateCandidateStatus = async (candidateId) => {
+  const allCandidateDocs = await prisma.onboardingDocument.findMany({
+    where: { candidateId },
+  });
+
+  let newCandidateStatus = 'Pending';
+  if (allCandidateDocs.length > 0) {
+    const allApproved = allCandidateDocs.every((d) => d.status === 'Approved');
+    const hasRejected = allCandidateDocs.some((d) => d.status === 'Rejected');
+    if (allApproved) newCandidateStatus = 'Verified';
+    else if (hasRejected) newCandidateStatus = 'Action Required';
+  }
+
+  await prisma.onboardingCandidate.update({
+    where: { id: candidateId },
+    data: { status: newCandidateStatus },
+  });
+
+  return newCandidateStatus;
+};
+
+// 1.5 Upload / Replace Candidate Agreements & Policies (Employment Agreement, Letter of Authorization, Policy Document)
 router.post('/upload-agreements', async (req, res) => {
   try {
     const { candidateId, documents } = req.body;
 
-    if (!candidateId || !documents || !documents.length) {
+    if (!candidateId || !Array.isArray(documents) || !documents.length) {
       return res.status(400).json({
         success: false,
         error: 'Candidate ID and documents are required.',
       });
     }
 
-    const createdDocs = await Promise.all(
-      documents.map(async (doc) => {
-        return prisma.onboardingDocument.create({
+    const candidate = await prisma.onboardingCandidate.findUnique({
+      where: { id: candidateId },
+    });
+
+    if (!candidate) {
+      return res.status(404).json({
+        success: false,
+        error: 'Candidate profile not found.',
+      });
+    }
+
+    const savedDocs = [];
+    for (const doc of documents) {
+      if (!doc?.type || !doc?.name || !doc?.fileBase64) {
+        return res.status(400).json({
+          success: false,
+          error: 'Each document must include type, name, and fileBase64.',
+        });
+      }
+
+      const existingDocs = await prisma.onboardingDocument.findMany({
+        where: {
+          candidateId,
+          category: 'Agreements',
+          type: doc.type,
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+
+      if (existingDocs.length > 0) {
+        const [primaryDoc, ...staleDuplicates] = existingDocs;
+        if (staleDuplicates.length > 0) {
+          await prisma.onboardingDocument.deleteMany({
+            where: { id: { in: staleDuplicates.map((d) => d.id) } },
+          });
+        }
+        const updated = await prisma.onboardingDocument.update({
+          where: { id: primaryDoc.id },
+          data: {
+            name: doc.name,
+            size: doc.size || '1.0 MB',
+            fileBase64: doc.fileBase64,
+            status: 'Pending',
+            remark: null,
+          },
+        });
+        savedDocs.push(updated);
+      } else {
+        const created = await prisma.onboardingDocument.create({
           data: {
             candidateId,
             category: 'Agreements',
             type: doc.type, // 'Policy Document', 'Letter of Authorization', 'Employment Agreement'
             name: doc.name,
             size: doc.size || '1.0 MB',
-            fileBase64: doc.fileBase64 || '',
+            fileBase64: doc.fileBase64,
             status: 'Pending',
           },
         });
-      })
-    );
+        savedDocs.push(created);
+      }
+    }
+
+    await recalculateCandidateStatus(candidateId);
+
+    const allDocuments = await prisma.onboardingDocument.findMany({
+      where: { candidateId },
+      orderBy: { updatedAt: 'desc' },
+    });
 
     res.status(201).json({
       success: true,
-      message: 'Agreements uploaded successfully!',
-      data: createdDocs,
+      message: 'Document uploaded successfully!',
+      data: savedDocs,
+      allDocuments,
     });
   } catch (err) {
     console.error('Error uploading agreements:', err);
     res.status(500).json({
       success: false,
       error: err.message || 'Failed to upload agreements.',
+    });
+  }
+});
+
+// 1.6 Get Latest Documents & Status for a Candidate
+router.get('/candidate/:candidateId/documents', async (req, res) => {
+  try {
+    const { candidateId } = req.params;
+    const candidate = await prisma.onboardingCandidate.findUnique({
+      where: { id: candidateId },
+      include: {
+        documents: {
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
+    });
+
+    if (!candidate) {
+      return res.status(404).json({
+        success: false,
+        error: 'Candidate not found.',
+      });
+    }
+
+    const { password, ...safeCandidate } = candidate;
+    res.status(200).json({
+      success: true,
+      data: safeCandidate,
+      documents: candidate.documents || [],
+    });
+  } catch (err) {
+    console.error('Error fetching candidate documents:', err);
+    res.status(500).json({
+      success: false,
+      error: err.message || 'Failed to fetch candidate documents.',
     });
   }
 });
@@ -417,21 +560,7 @@ router.post('/verify-doc', async (req, res) => {
     });
 
     // Recalculate parent candidate status
-    const allCandidateDocs = await prisma.onboardingDocument.findMany({
-      where: { candidateId: updatedDoc.candidateId },
-    });
-
-    const allApproved = allCandidateDocs.every((d) => d.status === 'Approved');
-    const hasRejected = allCandidateDocs.some((d) => d.status === 'Rejected');
-
-    let newCandidateStatus = 'Pending';
-    if (allApproved) newCandidateStatus = 'Verified';
-    else if (hasRejected) newCandidateStatus = 'Action Required';
-
-    await prisma.onboardingCandidate.update({
-      where: { id: updatedDoc.candidateId },
-      data: { status: newCandidateStatus },
-    });
+    await recalculateCandidateStatus(updatedDoc.candidateId);
 
     res.status(200).json({
       success: true,
@@ -647,6 +776,8 @@ router.post('/document/replace', async (req, res) => {
         remark: null,
       },
     });
+
+    await recalculateCandidateStatus(updatedDoc.candidateId);
 
     res.status(200).json({
       success: true,

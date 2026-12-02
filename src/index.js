@@ -19,6 +19,8 @@ const allowedOrigins = [
   'https://www.tridinsoftware.com',
   'https://admin.tridinsoftware.com',
   'http://localhost:5173',
+  'http://localhost:5174',
+  'http://localhost:5175',
   'http://localhost:3000',
   'http://localhost:5000',
   'http://localhost:4173'
@@ -29,6 +31,7 @@ const corsOptions = {
     if (!origin) return callback(null, true);
     if (
       allowedOrigins.includes(origin) ||
+      /^http:\/\/localhost:\d+$/.test(origin) ||
       /^https:\/\/.*\.tridinsoftware\.com$/.test(origin) ||
       process.env.NODE_ENV !== 'production'
     ) {
