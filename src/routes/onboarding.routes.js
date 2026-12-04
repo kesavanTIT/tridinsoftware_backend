@@ -738,9 +738,15 @@ router.delete('/document/:docId', async (req, res) => {
       where: { id: docId },
     });
 
+    await recalculateCandidateStatus(doc.candidateId);
+
     const updatedCandidate = await prisma.onboardingCandidate.findUnique({
       where: { id: doc.candidateId },
-      include: { documents: true },
+      include: {
+        documents: {
+          orderBy: { updatedAt: 'desc' },
+        },
+      },
     });
 
     res.status(200).json({
